@@ -1,0 +1,4 @@
+/dataset/Training
+/dataset/Validation
+/slurm_log
+*.out
