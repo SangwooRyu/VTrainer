@@ -1,4 +1,6 @@
 /dataset/Training
 /dataset/Validation
+/checkpoints
+/logs
 /slurm_log
 *.out

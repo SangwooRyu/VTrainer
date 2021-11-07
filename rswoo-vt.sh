@@ -14,7 +14,7 @@
 #SBATCH   --tasks-per-node=1
 #SBATCH   --cpus-per-task=2 
 
-SLURM_SUBMIT_DIR="$HOME/vtrainer/slurm_log/"
+SLURM_SUBMIT_DIR="$HOME/vtrainer"
 
 cd  $SLURM_SUBMIT_DIR
 

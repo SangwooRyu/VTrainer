@@ -157,7 +157,7 @@ if __name__ == '__main__':
 
 
     train_img_folder = root_dir + 'Training/'
-    val_img_folder = root_dir + 'Validationy/'
+    val_img_folder = root_dir + 'Validation/'
     print("Loading Training Dataset..")
     train_dataset= FitnessDataset(train_img_folder + 'images/' + target_exercise + '/', train_img_folder + 'labels_fixed/' + target_exercise + '/', None, True)
     print("Loading Test Dataset..")
