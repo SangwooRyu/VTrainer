@@ -35,7 +35,7 @@ if __name__ == '__main__':
     torch.backends.cudnn.deterministic = True
 
     target_exercise = sys.argv[1]
-    root_dir = 'E:/Dataset/BodyPose/fitness_data/'
+    root_dir = 'dataset/'
     frame_per_seg = 8
     joint_num = 19
     target_shape = (224, 224)
@@ -183,7 +183,7 @@ if __name__ == '__main__':
 
     # Here is an auxiliary function for checkpoint saving.
     def checkpoint_save(model, save_path, epoch):
-        f = os.path.join(save_path, 'checkpoint-{:06d}.pth'.format(epoch))
+        f = os.path.join(save_path, target_exercise + 'checkpoint-{:06d}.pth'.format(epoch))
         if 'module' in dir(model):
             torch.save(model.module.state_dict(), f)
         else:

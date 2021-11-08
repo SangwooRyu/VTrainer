@@ -111,7 +111,7 @@ class VTModel(nn.Module):
     def __init__(self, n_classes, joint_num, batch_size):
         super().__init__()
         self.pointwise_layer = nn.Conv2d(frame_per_seg, 1, 1)
-        self.pointwise_layer_pose = nn.Conv2d(batch_size * frame_per_seg, frame_per_seg, 1)
+        self.pointwise_layer_pose = nn.Conv2d(frame_per_seg, 1, 1)
         self.sigm = nn.Sigmoid()
         self.joint_num = joint_num
 
@@ -156,7 +156,7 @@ class VTModel(nn.Module):
         input_pose_hm = self.render_gaussian_heatmap(pose_coords) # batch_size * pose_frame_num, self.joint_num, cfg.input_hm_shape[0], cfg.input_hm_shape[1]
         pose_feat = self.pose2feat(input_pose_hm)
 
-        pose_feat = torch.unsqueeze(pose_feat, 0)
+        pose_feat = pose_feat.view(batch_size, pose_frame_num, 3, target_shape[0], target_shape[1])
 
         pchunk1, pchunk2, pchunk3 = torch.chunk(pose_feat, 3, dim=2)
         pchunk1 = pchunk1.squeeze(2)
@@ -167,8 +167,7 @@ class VTModel(nn.Module):
         pc1 = self.pointwise_layer_pose(pchunk2)
         pc2 = self.pointwise_layer_pose(pchunk3)
 
-        pconcat = torch.cat((pc0.unsqueeze(2), pc1.unsqueeze(2), pc2.unsqueeze(2)), 2)
-        pconcat = pconcat.squeeze(0)
+        pconcat = torch.cat((pc0, pc1, pc2), 1)
         pose_feat = self.pose_backbone(pconcat)
     
         video_pose_feat = self.aggregator(video_feat, pose_feat)

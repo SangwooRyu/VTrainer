@@ -30,7 +30,7 @@ if __name__ == '__main__':
     torch.backends.cudnn.deterministic = True
 
     target_exercise = sys.argv[1]
-    root_dir = 'E:/Dataset/BodyPose/fitness_data/'
+    root_dir = 'dataset/'
     frame_per_seg = 8
     target_shape = (224, 224)
 
