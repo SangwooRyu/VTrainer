@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import copy
 import numpy as np
 from torch.utils.data.dataset import Dataset
 from torchvision import transforms
@@ -8,8 +9,10 @@ from torchvision import models
 import torch
 from torch.utils.tensorboard import SummaryWriter
 from sklearn.metrics import precision_score, recall_score, f1_score
+from sklearn.metrics import average_precision_score, hamming_loss
 from torch import nn
 from torch.utils.data.dataloader import DataLoader
+from torch.nn.parallel.data_parallel import DataParallel
 from matplotlib import pyplot as plt
 from numpy import printoptions
 import random
@@ -18,6 +21,9 @@ import glob
 import cv2
 from shutil import copyfile
 from multiprocessing import freeze_support
+
+from preprocessor.utils import get_bbox, process_bbox, load_video, augmentation, process_pose
+from model import VTModel
 
 if __name__ == '__main__':
     freeze_support()
@@ -30,41 +36,12 @@ if __name__ == '__main__':
     torch.backends.cudnn.deterministic = True
 
     target_exercise = sys.argv[1]
-    root_dir = 'dataset/'
+    root_dir = 'E:/Dataset/BodyPose/fitness_data/'
     frame_per_seg = 8
+    joint_num = 19
     target_shape = (224, 224)
 
-    model_path = 'checkpoints/checkpoint-000100.pth'
-
-    def load_img(path, order='RGB'):
-        img = cv2.imread(path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-        if not isinstance(img, np.ndarray):
-            raise IOError("Fail to read %s" % path)
-
-        if order=='RGB':
-            img = img[:,:,::-1].copy()
-        
-        img = img.astype(np.float32)
-        return img
-
-    def load_video(path_list, start_frame_idx): 
-        if start_frame_idx is None: # random sample
-            start_frame_idx = random.randrange(0, len(path_list) - frame_per_seg - 1) # 0-based
-        
-        # load frames
-        video = []; video_frame_idxs = [];
-        for i in range(frame_per_seg):
-            img = load_img(path_list[start_frame_idx+i])
-            original_img_height, original_img_width, _ = img.shape
-            cur_frame_idx = start_frame_idx + i # 0-based
-
-            img = cv2.resize(img, (target_shape[1], target_shape[0]))
-
-            video.append(img)
-            video_frame_idxs.append(cur_frame_idx)
-        video = np.array(video).reshape(frame_per_seg, target_shape[0], target_shape[1], 3)
-
-        return video, video_frame_idxs, (original_img_height, original_img_width)
+    model_path = 'checkpoints/plankcheckpoint-000200.pth'
 
     with open(root_dir + 'labels_list.json', encoding='UTF8') as json_file:
         json_data = json.load(json_file)
@@ -79,6 +56,8 @@ if __name__ == '__main__':
             self.annos = []
             self.isTrain = isTrain
             self.data_path = data_path
+            self.joint_num = 19
+            self.joints_name = ("Nose", "Left Eye", "Right Eye", "Left Ear", "Right Ear", "Left Shoulder", "Right Shoulder", "Left Elbow", "Right Elbow", "Left Wrist", "Right Wrist", "Left Hip", "Right Hip", "Left Knee", "Right Knee", "Left Ankle", "Right Ankle", "Back", "Waist")
 
             for filename in glob.iglob(anno_path + '**/*.json', recursive=True):
                 if filename[-8:-5] == '-3d':
@@ -90,20 +69,8 @@ if __name__ == '__main__':
                     if self.isTrain:
                         start_frame_idx = None
                     else:
-                        start_frame_idx = 0        
+                        start_frame_idx = 0
 
-                    vid1 = []
-                    vid2 = []
-                    vid3 = []
-                    vid4 = []
-                    vid5 = []
-
-                    for frame in frames:
-                        vid1.append(os.path.join(self.data_path, frame["view1"]["img_key"]))
-                        vid2.append(os.path.join(self.data_path, frame["view2"]["img_key"]))
-                        vid3.append(os.path.join(self.data_path, frame["view3"]["img_key"]))
-                        vid4.append(os.path.join(self.data_path, frame["view4"]["img_key"]))
-                        vid5.append(os.path.join(self.data_path, frame["view5"]["img_key"]))
                     gt_label = []
                     for i in range (0, len(label_info)):
                         if json_data["type_info"]["conditions"][i]["value"]:
@@ -111,48 +78,72 @@ if __name__ == '__main__':
                         else:
                             gt_label.append(0)
 
-                    data_dict1 = {
-                        'img_path': vid1,
-                        'label': np.array(gt_label, dtype=float),
-                        'start_frame_idx': start_frame_idx
-                    }
-                    data_dict2 = {
-                        'img_path': vid2,
-                        'label': np.array(gt_label, dtype=float),
-                        'start_frame_idx': start_frame_idx
-                    }
-                    data_dict3 = {
-                        'img_path': vid3,
-                        'label': np.array(gt_label, dtype=float),
-                        'start_frame_idx': start_frame_idx
-                    }
-                    data_dict4 = {
-                        'img_path': vid4,
-                        'label': np.array(gt_label, dtype=float),
-                        'start_frame_idx': start_frame_idx
-                    }
-                    data_dict5 = {
-                        'img_path': vid5,
-                        'label': np.array(gt_label, dtype=float),
-                        'start_frame_idx': start_frame_idx
-                    }
-                    self.datalist.append(data_dict1)
-                    self.datalist.append(data_dict2)
-                    self.datalist.append(data_dict3)
-                    self.datalist.append(data_dict4)
-                    self.datalist.append(data_dict5)
+                    data_per_view = {}
+                    for frame_idx in range(len(frames)):
+                        # for each view
+                        for view_idx in frames[frame_idx].keys():
+                            # img path
+                            img_path = os.path.join(self.data_path, frames[frame_idx][view_idx]['img_key'])
+
+                            # pose
+                            pose = frames[frame_idx][view_idx]['pts']
+                            pose_coord = []
+                            for joint_name in self.joints_name:
+                                pose_coord.append(np.array([pose[joint_name]['x'], pose[joint_name]['y']], dtype=np.float32))
+                            pose_coord = np.stack(pose_coord).reshape(-1,2)
+                            
+                            if view_idx not in data_per_view:
+                                data_per_view[view_idx] = {'img_path': [img_path], 'pose': [pose_coord]}
+                            else:
+                                data_per_view[view_idx]['img_path'].append(img_path)
+                                data_per_view[view_idx]['pose'].append(pose_coord)
+
+                    for view_idx in data_per_view.keys():
+                        # check if files exist
+                        valid_seq = True
+                        for img_path in data_per_view[view_idx]['img_path']:
+                            if not os.path.isfile(img_path):
+                                valid_seq = False
+                        if not valid_seq or len(data_per_view[view_idx]['img_path']) <= frame_per_seg + 1:
+                            continue
+
+                        data_dict = {'img_path': data_per_view[view_idx]['img_path'], 'pose_coord': np.stack(data_per_view[view_idx]['pose']), 'label': np.array(gt_label, dtype=float), 'start_frame_idx': start_frame_idx}
+                        # print(data_dict)
+                        self.datalist.append(data_dict)
 
         def __getitem__(self, item):
-            path_list = self.datalist[item]['img_path']
-            start_frame_idx = self.datalist[item]['start_frame_idx']
-            label = self.datalist[item]['label']
+            data = copy.deepcopy(self.datalist[item])
+            path_list = data['img_path']
+            start_frame_idx = data['start_frame_idx']
+            label = data['label']
 
             video, video_frame_idxs, original_img_shape = load_video(path_list, start_frame_idx)
             resized_shape = video.shape[1:3] # height, width
 
-            video = video.transpose(0,3,1,2).astype(np.float32)/255. # frame_num, channel_dim, height, width
+            # pose information load
+            pose_coords = data['pose_coord'][video_frame_idxs].reshape(-1,self.joint_num,2)
+            pose_coords[:,:,0] = pose_coords[:,:,0] / original_img_shape[1] * resized_shape[1]
+            pose_coords[:,:,1] = pose_coords[:,:,1] / original_img_shape[0] * resized_shape[0]
 
-            return video, label
+            # augmentation
+            bboxs = []
+            for i in range(len(video_frame_idxs)):
+                bbox = get_bbox(pose_coords[i], np.ones_like(pose_coords[i,:,0]))
+                bbox = process_bbox(bbox)
+                bboxs.append(bbox)
+            bboxs = np.array(bboxs).reshape(-1,4) # xmin, ymin, width, height
+            bboxs[:,2] += bboxs[:,0]; bboxs[:,3] += bboxs[:,1]; # xmin, ymin, xmax, ymax
+            xmin = np.min(bboxs[:,0]); ymin = np.min(bboxs[:,1]);
+            xmax = np.max(bboxs[:,2]); ymax = np.max(bboxs[:,3]);
+            bbox = np.array([xmin, ymin, xmax-xmin, ymax-ymin], dtype=np.float32) # xmin, ymin, width, height
+            video, img2aug_trans = augmentation(video, bbox)
+            video = video.transpose(0,3,1,2).astype(np.float32)/255. # frame_num, channel_dim, height, width
+            for i in range(len(video_frame_idxs)):
+                pose_coords[i] = process_pose(pose_coords[i], img2aug_trans, self.joint_num, resized_shape)
+
+            inputs = {'video': video, 'pose_coords': pose_coords}
+
+            return inputs, label
 
         def __len__(self):
             return len(self.datalist)
@@ -164,59 +155,59 @@ if __name__ == '__main__':
 
     print(f"Validation Dataset Length: {len(test_dataset)}")
 
-    # Define Model
-    class MobileNetV3(nn.Module):
-        def __init__(self, n_classes):
-            super().__init__()
-            self.pointwise_layer = nn.Conv2d(frame_per_seg, 1, 1)
-            mobilenet = models.mobilenet_v3_small(pretrained=True)
-            mobilenet.classifier = nn.Sequential(
-                nn.Linear(in_features=mobilenet.classifier[0].in_features, out_features=mobilenet.classifier[0].out_features),
-                nn.Hardswish(inplace=True),
-                nn.Dropout(p=0.2, inplace=True),
-                nn.Linear(in_features=mobilenet.classifier[3].in_features, out_features=n_classes)
-            )
-            self.base_model = mobilenet
-            self.sigm = nn.Sigmoid()
+    def calculate_metrics(pred, target, threshold=0.5):
+        pred = np.array(pred > threshold, dtype=float)
+        return {'micro/precision': precision_score(y_true=target, y_pred=pred, average='micro'),
+                'micro/recall': recall_score(y_true=target, y_pred=pred, average='micro'),
+                'micro/f1': f1_score(y_true=target, y_pred=pred, average='micro'),
+                'macro/precision': precision_score(y_true=target, y_pred=pred, average='macro'),
+                'macro/recall': recall_score(y_true=target, y_pred=pred, average='macro'),
+                'macro/f1': f1_score(y_true=target, y_pred=pred, average='macro'),
+                'samples/precision': precision_score(y_true=target, y_pred=pred, average='samples'),
+                'samples/recall': recall_score(y_true=target, y_pred=pred, average='samples'),
+                'samples/f1': f1_score(y_true=target, y_pred=pred, average='samples'),
+                }
 
-        def forward(self, x):
-            # batch_size, video_frame_num, channel_num, video_s0, video_s1 = x.shape
-            chunk1, chunk2, chunk3 = torch.chunk(x, 3, dim=2)
-            chunk1 = chunk1.squeeze(2)
-            chunk2 = chunk2.squeeze(2)
-            chunk3 = chunk3.squeeze(2)
 
-            c0 = self.pointwise_layer(chunk1)
-            c1 = self.pointwise_layer(chunk2)
-            c2 = self.pointwise_layer(chunk3)
-
-            concat = torch.cat((c0, c1, c2), 1)
-
-            return self.sigm(self.base_model(concat))
-
-    # Settings for Testing
     batch_size = 1
 
     device = torch.device('cuda')
 
     test_dataloader = DataLoader(test_dataset, batch_size=batch_size)
 
-    model = MobileNetV3(len(label_info))
+    model = VTModel(len(label_info), joint_num, batch_size)
     model.load_state_dict(torch.load(model_path))
     model = model.to(device)
 
     # Testing
     model.eval()
+    gt = []
+    pr = []
+    pr_bn = []
     for imgs, targets in test_dataloader:
         with torch.no_grad():
-            imgs = imgs.to(device)
+            # imgs = imgs.to(device)
+            imgs['video'] = imgs['video'].to(device)
+            imgs['pose_coords'] = imgs['pose_coords'].to(device)
+
             raw_pred = model(imgs).cpu().numpy()[0]
-            raw_pred = np.array(raw_pred > 0.5, dtype=float)
+
+            raw_pred_bn = np.array(raw_pred > 0.5, dtype=float)
 
         labels = targets.cpu().numpy()[0]
+        gt.append(labels)
+        pr.append(raw_pred)
+        pr_bn.append(raw_pred_bn)
 
-        predicted_labels = np.array(label_info)[np.argwhere(raw_pred > 0)[:, 0]]
+        predicted_labels = np.array(label_info)[np.argwhere(raw_pred_bn > 0)[:, 0]]
         if not len(predicted_labels):
             predicted_labels = ['no predictions']
         img_labels = np.array(label_info)[np.argwhere(labels > 0)[:, 0]]
         print(f"GT: {img_labels}, Predicted: {predicted_labels}")
+
+    ap = average_precision_score(gt, pr)
+    hl = hamming_loss(gt, pr_bn)
+    print('Average Precision: ', ap)
+    print('Hamming Loss: ', hl)
+
+    print("Done!")
