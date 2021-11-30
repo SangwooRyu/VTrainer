@@ -3,6 +3,7 @@
 /checkpoints
 /logs
 /slurm_log
+/converted_model
 *.out
 
 # Byte-compiled / optimized / DLL files

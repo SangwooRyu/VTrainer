@@ -41,7 +41,7 @@ if __name__ == '__main__':
     joint_num = 19
     target_shape = (224, 224)
 
-    model_path = 'checkpoints/plankcheckpoint-000200.pth'
+    model_path = 'checkpoints/pushupcheckpoint-000045.pth'
 
     with open(root_dir + 'labels_list.json', encoding='UTF8') as json_file:
         json_data = json.load(json_file)
